@@ -32,7 +32,9 @@ This repository contains sources for the slcan CANable 2.0 firmware. This firmwa
 - `BIIIIIIIILDD...` - Transmit CAN FD extended ID [ID, length]
 
 - `V` - Returns firmware version and remote path as a string
-- `E` - Returns error register
+- `E` - Returns error register (errors since power-up or reboot)
+- `F` - Returns live bus status as `FfadTTRRPP`, see below
+- `Z` - Reboots the device. It disconnects from USB and enumerates again
 
 Note: CANFD message lengths are as follows (expressed in hexadecimal):
 - `0-8`: Same as standard CAN
@@ -43,6 +45,16 @@ Note: CANFD message lengths are as follows (expressed in hexadecimal):
 - `D`: Length = 32
 - `E`: Length = 48
 - `F`: Length = 64
+
+Bus status fields are hexadecimal and end with a carriage return:
+- `f`: Flags. `1` = channel open, `2` = error warning, `4` = error passive, `8` = bus off
+- `a`: Last error. `0` = none, `1` = stuff, `2` = form, `3` = no ACK, `4` = bit1, `5` = bit0, `6` = CRC, `7` = no change since last read
+- `d`: Last error in the data phase of BRS frames, same codes
+- `TT`: Transmit error counter
+- `RR`: Receive error counter
+- `PP`: Frames waiting to be transmitted
+
+With automatic retransmission on, `PP` = `00` after sending, with the channel still open, means that every queued frame was acknowledged. A nonzero `PP` with last error `3` means that no other node is acknowledging.
 
 Note: Channel configuration commands must be sent before opening the channel. The channel must be opened before transmitting frames.
 

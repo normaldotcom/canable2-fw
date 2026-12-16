@@ -8,6 +8,7 @@
 #include "error.h"
 #include "printf.h"
 #include "slcan.h"
+#include "system.h"
 #include "usbd_cdc_if.h"
 
 
@@ -286,6 +287,31 @@ int32_t slcan_parse_str(uint8_t *buf, uint8_t len)
 			break;
 			// Transmit CANFD frame
 			break;
+
+		// FIXME: Nonstandard!
+		case 'F':
+		{
+	        // Report live bus status
+			if(len != 1)
+				return -1;
+
+			can_status_t status;
+			can_get_status(&status);
+
+			char statstr[16] = {0};
+			snprintf_(statstr, sizeof(statstr), "F%X%X%X%02X%02X%02X\r", status.flags, status.last_error,
+				status.last_data_error, status.tx_errors, status.rx_errors, status.tx_pending);
+			cdc_transmit((uint8_t*)statstr, strlen(statstr));
+	        return 0;
+		}
+
+		// FIXME: Nonstandard!
+		case 'Z':
+	        // Reboot. Checking the length stops a bare CR after this command from repeating it.
+			if(len != 1)
+				return -1;
+			system_request_reboot();
+	        return 0;
 
 		case 'X':
 			// TODO: Firmware update

@@ -342,3 +342,48 @@ FDCAN_HandleTypeDef* can_gethandle(void)
 {
 	return &can_handle;
 }
+
+
+// Read the live controller status. Reading clears the last error codes to 7 (no change).
+void can_get_status(can_status_t *status)
+{
+	uint32_t psr = can_handle.Instance->PSR;
+	uint32_t ecr = can_handle.Instance->ECR;
+
+	status->flags = 0;
+	if(bus_state == ON_BUS)
+		status->flags |= CAN_STATUS_ON_BUS;
+	if(psr & FDCAN_PSR_EW)
+		status->flags |= CAN_STATUS_ERROR_WARNING;
+	if(psr & FDCAN_PSR_EP)
+		status->flags |= CAN_STATUS_ERROR_PASSIVE;
+	if(psr & FDCAN_PSR_BO)
+		status->flags |= CAN_STATUS_BUS_OFF;
+
+	status->last_error = (psr & FDCAN_PSR_LEC) >> FDCAN_PSR_LEC_Pos;
+	status->last_data_error = (psr & FDCAN_PSR_DLEC) >> FDCAN_PSR_DLEC_Pos;
+	status->tx_errors = (ecr & FDCAN_ECR_TEC) >> FDCAN_ECR_TEC_Pos;
+	status->rx_errors = (ecr & FDCAN_ECR_REC) >> FDCAN_ECR_REC_Pos;
+
+	// Frames in the software queue plus those waiting in the peripheral
+	status->tx_pending = (txqueue.head + TXQUEUE_LEN - txqueue.tail) % TXQUEUE_LEN;
+	status->tx_pending += __builtin_popcount(can_handle.Instance->TXBRP);
+}
+
+
+// Go off the bus, power down the transceiver IO and release the CAN pins.
+// CAN_RX (PB8) is also BOOT0: a powered transceiver holds it high, and a
+// reset would then start the ST bootloader instead of this firmware.
+void can_io_power_down(void)
+{
+	can_disable();
+
+	GPIO_InitTypeDef GPIO_InitStruct = {0};
+	GPIO_InitStruct.Pin = GPIO_PIN_8|GPIO_PIN_9;
+	GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+	GPIO_InitStruct.Pull = GPIO_PULLDOWN;
+	GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+	HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+	HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, 0); // CAN IO power
+}

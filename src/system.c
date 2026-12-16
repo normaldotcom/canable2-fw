@@ -4,6 +4,11 @@
 
 #include "stm32g4xx_hal.h"
 #include "system.h"
+#include "can.h"
+
+
+// Private variables
+static volatile uint8_t reboot_requested = 0;
 
 
 // Private functions
@@ -98,6 +103,34 @@ void system_irq_disable(void)
 void system_irq_enable(void)
 {
 	__enable_irq();
+}
+
+
+// Ask for a reboot from the main loop. Commands are parsed with interrupts
+// disabled, where HAL_Delay() would never return.
+void system_request_reboot(void)
+{
+	reboot_requested = 1;
+}
+
+
+// Reboot if requested
+void system_process(void)
+{
+	if(!reboot_requested)
+		return;
+
+	can_io_power_down();
+
+	// Drop the USB pull-up long enough for the host to see an unplug
+	USB->BCDR &= ~USB_BCDR_DPPU;
+	HAL_Delay(250);
+
+	// Wait up to 1s more for BOOT0 to go low, see can_io_power_down()
+	for(uint32_t i = 0; i < 100 && HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_8) == GPIO_PIN_SET; i++)
+		HAL_Delay(10);
+
+	NVIC_SystemReset();
 }
 
 

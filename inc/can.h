@@ -51,6 +51,25 @@ typedef struct cantxbuf_
 } can_txbuf_t;
 
 
+// Flags in can_status_t
+#define CAN_STATUS_ON_BUS        0x1 // Channel is open
+#define CAN_STATUS_ERROR_WARNING 0x2 // An error counter reached 96
+#define CAN_STATUS_ERROR_PASSIVE 0x4 // An error counter reached 128
+#define CAN_STATUS_BUS_OFF       0x8 // Controller took itself off the bus
+
+
+// Live status of the CAN controller
+typedef struct can_status_
+{
+	uint8_t flags;
+	uint8_t last_error; // Arbitration phase. 0: none, 1: stuff, 2: form, 3: no ACK, 4: bit1, 5: bit0, 6: CRC, 7: no change since last read
+	uint8_t last_data_error; // Data phase of BRS frames, same codes
+	uint8_t tx_errors; // Transmit error counter
+	uint8_t rx_errors; // Receive error counter
+	uint8_t tx_pending; // Frames accepted from USB but not transmitted yet
+} can_status_t;
+
+
 // Prototypes
 void can_init(void);
 void can_enable(void);
@@ -62,6 +81,8 @@ void can_set_autoretransmit(uint8_t autoretransmit);
 uint32_t can_tx(FDCAN_TxHeaderTypeDef *tx_msg_header, uint8_t *tx_msg_data);
 uint32_t can_rx(FDCAN_RxHeaderTypeDef *rx_msg_header, uint8_t *rx_msg_data);
 void can_process(void);
+void can_get_status(can_status_t *status);
+void can_io_power_down(void);
 uint8_t is_can_msg_pending(uint8_t fifo);
 FDCAN_HandleTypeDef* can_gethandle(void);
 
