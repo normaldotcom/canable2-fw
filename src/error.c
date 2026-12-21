@@ -5,62 +5,68 @@
 #include "stm32g4xx_hal.h"
 #include "error.h"
 
-
-// Private variables
 static uint32_t err_reg = 0;
 static uint32_t err_time[ERR_MAX] = {0};
 static uint32_t err_last_time = 0;
 
-
-// Assert an error: sets err register bit and records timestamp
 void error_assert(error_t err)
 {
-    // Return on invalid error
-	if(err >= ERR_MAX)
-		return;
+    if (err >= ERR_MAX)
+        return;
 
-    // Record time at which error was reported
-	err_time[err] = HAL_GetTick();
-    
-    // Record time of latest error that occurred
-    err_last_time = HAL_GetTick(); 
-    
-    // Set error bit in register
-	err_reg |= (1 << err);
+    uint32_t tick = HAL_GetTick();
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+
+    err_time[err] = tick;
+    err_last_time = tick;
+    err_reg |= (1UL << err);
+
+    __set_PRIMASK(primask);
 }
 
-
-// Get the systick at which an error last occurred, or 0 otherwise
 uint32_t error_timestamp(error_t err)
 {
-    // Return on invalid error
-	if(err >= ERR_MAX)
-		return 0;
+    if (err >= ERR_MAX)
+        return 0;
 
-	return err_time[err];
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    uint32_t timestamp = err_time[err];
+    __set_PRIMASK(primask);
+
+    return timestamp;
 }
 
-
-// Return timestamp of last asserted error or 0 if none asserted
 uint32_t error_last_timestamp(void)
 {
-    return err_last_time;
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    uint32_t timestamp = err_last_time;
+    __set_PRIMASK(primask);
+
+    return timestamp;
 }
 
-
-// Returns 1 if the error has occurred since boot
 uint8_t error_occurred(error_t err)
 {
-    // Return on invalid error    
-	if(err >= ERR_MAX)
-		return 0;
+    if (err >= ERR_MAX)
+        return 0;
 
-	return (err_reg & (1 << err)) > 0;
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    uint8_t occurred = (err_reg & (1UL << err)) != 0U;
+    __set_PRIMASK(primask);
+
+    return occurred;
 }
 
-
-// Return value of error register
 uint32_t error_reg(void)
 {
-	return err_reg;
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    uint32_t value = err_reg;
+    __set_PRIMASK(primask);
+
+    return value;
 }

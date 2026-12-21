@@ -10,6 +10,8 @@
 
 // Prototypes
 int32_t slcan_parse_frame(uint8_t *buf, FDCAN_RxHeaderTypeDef *frame_header, uint8_t* frame_data);
+int32_t slcan_validate_str(uint8_t *buf, uint8_t len);
+int32_t slcan_execute_str(uint8_t *buf, uint8_t len);
 int32_t slcan_parse_str(uint8_t *buf, uint8_t len);
 
 // TODO: move to helper c file

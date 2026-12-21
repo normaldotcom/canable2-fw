@@ -6,6 +6,7 @@
 #include <string.h>
 #include "can.h"
 #include "error.h"
+#include "printf.h"
 #include "slcan.h"
 #include "usbd_cdc_if.h"
 
@@ -116,242 +117,100 @@ int32_t slcan_parse_frame(uint8_t *buf, FDCAN_RxHeaderTypeDef *frame_header, uin
 }
 
 
-// Parse an incoming slcan command from the USB CDC port
-int32_t slcan_parse_str(uint8_t *buf, uint8_t len)
+// Validate an incoming control-only SLCAN command without side effects.
+int32_t slcan_validate_str(uint8_t *buf, uint8_t len)
 {
-	// Set default header. All values overridden below as needed.
-	FDCAN_TxHeaderTypeDef frame_header =
-	{
-		.TxFrameType = FDCAN_DATA_FRAME,
-		.FDFormat = FDCAN_CLASSIC_CAN, // default to classic frame
-		.IdType = FDCAN_STANDARD_ID, // default to standard ID
-		.BitRateSwitch = FDCAN_BRS_OFF, // no bitrate switch
-        .ErrorStateIndicator = FDCAN_ESI_ACTIVE, // error active
-        .TxEventFifoControl = FDCAN_NO_TX_EVENTS, // don't record tx events
-        .MessageMarker = 0, // ?
-	};
-    uint8_t frame_data[64] = {0};
+    if (buf == NULL || len == 0)
+        return -1;
 
-
-    // Convert from ASCII (2nd character to end)
-    for (uint8_t i = 1; i < len; i++)
+    switch (buf[0])
     {
-        // Lowercase letters
-        if(buf[i] >= 'a')
-            buf[i] = buf[i] - 'a' + 10;
-        // Uppercase letters
-        else if(buf[i] >= 'A')
-            buf[i] = buf[i] - 'A' + 10;
-        // Numbers
-        else
-            buf[i] = buf[i] - '0';
+        case 'O': case 'C': case 'V': case 'E':
+            return (len == 1) ? 0 : -1;
+
+        case 'S':
+            if (len != 2 || buf[1] < '0' || buf[1] > '9')
+                return -1;
+            return ((buf[1] - '0') < CAN_BITRATE_INVALID) ? 0 : -1;
+
+        case 'Y':
+            return (len == 2 && (buf[1] == '2' || buf[1] == '5')) ? 0 : -1;
+
+        case 'M':
+            return (len == 2 && buf[1] == '1') ? 0 : -1;
+
+        case 'A':
+            return (len == 2 && buf[1] == '0') ? 0 : -1;
+
+        case 'T': case 't': case 'r': case 'R':
+        case 'd': case 'D': case 'b': case 'B':
+        case 'X':
+        default:
+            return -1;
     }
+}
 
 
-    // Handle each incoming command
-    switch(buf[0])
+// Execute a validated control-only SLCAN command.
+int32_t slcan_execute_str(uint8_t *buf, uint8_t len)
+{
+    if (slcan_validate_str(buf, len) != 0)
+        return -1;
+
+    uint8_t arg = (len == 2) ? (uint8_t)(buf[1] - '0') : 0;
+
+    switch (buf[0])
     {
-    	// Open channel
-		case 'O':
-			can_enable();
-			return 0;
-
-		// Close channel
-		case 'C':
-	        can_disable();
-	        return 0;
-
-	    // Set nominal bitrate
-		case 'S':
-
-	    	// Check for valid bitrate
-	    	if(buf[1] >= CAN_BITRATE_INVALID)
-	    	{
-	    		return -1;
-	    	}
-
-			can_set_bitrate(buf[1]);
-	        return 0;
-
-	    // Set data bitrate
-		case 'Y':
-
-	    	// Check for valid bitrate
-	    	if(buf[1] == 2)
-	    	{
-                // Set data bitrate to 2M preset
-                can_set_data_bitrate(CAN_DATA_BITRATE_2M);
-	    	}
-            else if(buf[1] == 5)
+        case 'O':
+        {
+            if (can_enable())
             {
-                // Set data bitrate to 5M preset
-                can_set_data_bitrate(CAN_DATA_BITRATE_5M);
+                uint8_t response[] = "CAN OPEN OK\r";
+                cdc_transmit(response, sizeof(response) - 1U);
+                return 0;
             }
             else
             {
-                // Invalid bitrate
+                uint8_t response[] = "CAN OPEN FAIL\r";
+                cdc_transmit(response, sizeof(response) - 1U);
                 return -1;
             }
-
-	        return 0;
-
-
-	    // FIXME: Nonstandard!
-		case 'M':
-	        // Set mode command
-	        if (buf[1] == 1)
-	        {
-	            // Mode 1: silent
-	            can_set_silent(1);
-	        } else {
-	            // Default to normal mode
-	            can_set_silent(0);
-	        }
-	        return 0;
-
-
-	    // FIXME: Nonstandard!
-		case 'A':
-	        // Set autoretry command
-	        if (buf[1] == 1)
-	        {
-	            // Mode 1: autoretry enabled (default)
-	            can_set_autoretransmit(ENABLE);
-	        } else {
-	            // Mode 0: autoretry disabled
-	            can_set_autoretransmit(DISABLE);
-	        }
-	        return 0;
-
-
-	    // FIXME: Nonstandard!
-		case 'V':
-		{
-	        // Report firmware version and remote
-			cdc_transmit((uint8_t*)fw_id, strlen(fw_id));
-	        return 0;
-		}
-
-	    // FIXME: Nonstandard!
-		case 'E':
-		{
-	        // Report error register
-			char errstr[64] = {0};
-			snprintf_(errstr, 64, "CANable Error Register: %X", (unsigned int)error_reg());
-			cdc_transmit((uint8_t*)errstr, strlen(errstr));
-	        return 0;
-		}
-        
-
-		// Transmit data frame command
-		case 'T':
-	    	frame_header.IdType = FDCAN_EXTENDED_ID;
-	    	break;
-		case 't':
-	        break;
-
-		// Transmit remote frame command
-		case 'r':
-	    	frame_header.TxFrameType = FDCAN_REMOTE_FRAME;
-	    	break;
-		case 'R':
-	    	frame_header.IdType = FDCAN_EXTENDED_ID;
-	    	frame_header.TxFrameType = FDCAN_REMOTE_FRAME;
-	    	break;
-
-
-
-	    // CANFD transmit - no BRS
-		case 'd':
-	        frame_header.FDFormat = FDCAN_FD_CAN;
-	        break;
-	        //frame_header.BitRateSwitch = FDCAN_BRS_ON
-		case 'D':
-	        frame_header.FDFormat = FDCAN_FD_CAN;
-	    	frame_header.IdType = FDCAN_EXTENDED_ID;
-			// Transmit CANFD frame
-			break;
-
-		// CANFD transmit - with BRS
-		case 'b':
-			frame_header.FDFormat = FDCAN_FD_CAN;
-			frame_header.BitRateSwitch = FDCAN_BRS_ON;
-			break;
-			// Fallthrough
-		case 'B':
-			frame_header.FDFormat = FDCAN_FD_CAN;
-			frame_header.BitRateSwitch = FDCAN_BRS_ON;
-			frame_header.IdType = FDCAN_EXTENDED_ID;
-			break;
-			// Transmit CANFD frame
-			break;
-
-		case 'X':
-			// TODO: Firmware update
-			#warning "TODO: Implement firmware update via command"
-			break;
-
-		// Invalid command
-		default:
-			return -1;
+        }
+        case 'C': return can_disable() ? 0 : -1;
+        case 'S':
+            return can_set_bitrate((enum can_bitrate)arg) ? 0 : -1;
+        case 'Y':
+            return can_set_data_bitrate(
+                arg == 2 ? CAN_DATA_BITRATE_2M : CAN_DATA_BITRATE_5M
+            ) ? 0 : -1;
+        case 'M':
+            can_set_silent(1);
+            return 0;
+        case 'A':
+            can_set_autoretransmit(DISABLE);
+            return 0;
+        case 'V':
+            cdc_transmit((uint8_t*)fw_id, strlen(fw_id));
+            return 0;
+        case 'E':
+        {
+            char errstr[64] = {0};
+            snprintf_(errstr, sizeof(errstr),
+                      "CANable Error Register: %X",
+                      (unsigned int)error_reg());
+            cdc_transmit((uint8_t*)errstr, strlen(errstr));
+            return 0;
+        }
+        default:
+            return -1;
     }
+}
 
-    // Start parsing at second byte (skip command byte)
-    uint8_t parse_loc = 1;
 
-    // Zero out identifier
-    frame_header.Identifier = 0;
-
-    // Default to standard ID
-    uint8_t id_len = SLCAN_STD_ID_LEN;
-
-    // Update length if message is extended ID
-    if(frame_header.IdType == FDCAN_EXTENDED_ID)
-    	id_len = SLCAN_EXT_ID_LEN;
-
-    // Iterate through ID bytes
-	while(parse_loc <= id_len)
-	{
-		frame_header.Identifier *= 16;
-		frame_header.Identifier += buf[parse_loc++];
-	}
-
-    // Attempt to parse DLC and check sanity
-    uint8_t dlc_code_raw = buf[parse_loc++];
-
-    // If dlc is too long for an FD frame
-    if(frame_header.FDFormat == FDCAN_FD_CAN && dlc_code_raw > 0xF)
-    {
-    	return -1;
-    }
-    if(frame_header.FDFormat == FDCAN_CLASSIC_CAN && dlc_code_raw > 0x8)
-    {
-        return -1;
-    }
-
-    // Set TX frame DLC according to HAL
-    frame_header.DataLength = __std_dlc_code_to_hal_dlc_code(dlc_code_raw);
-
-    // Calculate number of bytes we expect in the message
-    int8_t bytes_in_msg = hal_dlc_code_to_bytes(frame_header.DataLength);
-
-    if(bytes_in_msg < 0)
-    	return -1;
-    if(bytes_in_msg > 64)
-    	return -1;
-
-    // Parse data
-    // TODO: Guard against walking off the end of the string!
-    for (uint8_t i = 0; i < bytes_in_msg; i++)
-    {
-        frame_data[i] = (buf[parse_loc] << 4) + buf[parse_loc+1];
-        parse_loc += 2;
-    }
-
-    // Transmit the message
-    can_tx(&frame_header, frame_data);
-
-    return 0;
+// Compatibility wrapper.
+int32_t slcan_parse_str(uint8_t *buf, uint8_t len)
+{
+    return slcan_execute_str(buf, len);
 }
 
 

@@ -1,6 +1,8 @@
 #include "usbd_cdc_if.h"
+#include "stm32g4xx_hal.h"
 #include "slcan.h"
 #include "system.h"
+#include "can.h"
 #include "error.h"
 
 // Private variables
@@ -9,6 +11,9 @@ static usbtx_buf_t txbuf = {0};
 static uint8_t tx_linbuf[TX_LINBUF_SIZE] = {0};
 static uint8_t slcan_str[SLCAN_MTU];
 static uint8_t slcan_str_index = 0;
+static uint8_t slcan_discard_command = 0;
+static volatile uint8_t rx_stream_discontinuity = 0;
+static volatile uint8_t usb_session_reset_pending = 1U;
 
 
 // Externs
@@ -35,21 +40,21 @@ USBD_CDC_ItfTypeDef USBD_Interface_fops_FS =
 // Initializes the CDC media low layer over the FS USB IP
 static int8_t CDC_Init_FS(void)
 {
-	rxbuf.head = 0;
-	rxbuf.tail = 0;
-	txbuf.head = 0;
-	txbuf.tail = 0;
+	usb_session_reset_pending = 1U;
 
-	USBD_CDC_SetTxBuffer(&hUsbDeviceFS, tx_linbuf, 0);
-	USBD_CDC_SetRxBuffer(&hUsbDeviceFS, rxbuf.buf[rxbuf.head]);
-	return (USBD_OK);
+	if (USBD_CDC_SetTxBuffer(&hUsbDeviceFS, tx_linbuf, 0) != USBD_OK)
+		return USBD_FAIL;
+	if (USBD_CDC_SetRxBuffer(&hUsbDeviceFS, rxbuf.buf[rxbuf.head]) != USBD_OK)
+		return USBD_FAIL;
+	return USBD_OK;
 }
 
 
 // DeInitializes the CDC media low layer
 static int8_t CDC_DeInit_FS(void)
 {
-	return (USBD_OK);
+	usb_session_reset_pending = 1U;
+	return USBD_OK;
 }
 
 /**
@@ -147,8 +152,39 @@ static int8_t CDC_Control_FS(uint8_t cmd, uint8_t* pbuf, uint16_t length)
   */
 
 
+static int8_t cdc_rearm_rx(void)
+{
+        if (USBD_CDC_SetRxBuffer(&hUsbDeviceFS, rxbuf.buf[rxbuf.head]) != USBD_OK ||
+            USBD_CDC_ReceivePacket(&hUsbDeviceFS) != USBD_OK)
+        {
+                rx_stream_discontinuity = 1;
+                error_assert(ERR_USB_RX_REARM);
+                return USBD_FAIL;
+        }
+
+        return USBD_OK;
+}
+
+
 static int8_t CDC_Receive_FS(uint8_t* Buf, uint32_t *Len)
 {
+	if (usb_session_reset_pending)
+	{
+		if (cdc_rearm_rx() != USBD_OK)
+			return USBD_FAIL;
+		return USBD_OK;
+	}
+
+        if (Buf == NULL || Len == NULL || *Len > RX_BUF_SIZE ||
+            Buf != rxbuf.buf[rxbuf.head])
+        {
+                rx_stream_discontinuity = 1;
+                rxbuf.tail = rxbuf.head;
+                if (cdc_rearm_rx() != USBD_OK)
+                        return USBD_FAIL;
+                return USBD_OK;
+        }
+
 	// Check for overflow!
 	// If when we increment the head we're going to hit the tail
 	// (if we're filling the last spot in the queue)
@@ -156,12 +192,14 @@ static int8_t CDC_Receive_FS(uint8_t* Buf, uint32_t *Len)
 	// spot in the cirbuf as we are doing now
 	if( ((rxbuf.head + 1) % NUM_RX_BUFS) == rxbuf.tail)
 	{
+		rx_stream_discontinuity = 1;
+		rxbuf.tail = rxbuf.head;
 		error_assert(ERR_FULLBUF_USBRX);
 
 		// Listen again on the same buffer. Old data will be overwritten.
-	    USBD_CDC_SetRxBuffer(&hUsbDeviceFS, rxbuf.buf[rxbuf.head]);
-	    USBD_CDC_ReceivePacket(&hUsbDeviceFS);
-		return HAL_ERROR;
+                if (cdc_rearm_rx() != USBD_OK)
+                        return USBD_FAIL;
+		return USBD_OK;
 	}
 	else
 	{
@@ -170,8 +208,8 @@ static int8_t CDC_Receive_FS(uint8_t* Buf, uint32_t *Len)
 		rxbuf.head = (rxbuf.head + 1) % NUM_RX_BUFS;
 
 		// Start listening on next buffer. Previous buffer will be processed in main loop.
-	    USBD_CDC_SetRxBuffer(&hUsbDeviceFS, rxbuf.buf[rxbuf.head]);
-	    USBD_CDC_ReceivePacket(&hUsbDeviceFS);
+                if (cdc_rearm_rx() != USBD_OK)
+                        return USBD_FAIL;
 	    return (USBD_OK);
 	}
 }
@@ -180,92 +218,157 @@ static int8_t CDC_Receive_FS(uint8_t* Buf, uint32_t *Len)
 // Process incoming and outgoing USB-CDC data
 void cdc_process(void)
 {
-	// Process transmit buffer
-    USBD_CDC_HandleTypeDef *hcdc = (USBD_CDC_HandleTypeDef*)hUsbDeviceFS.pClassData;
-    if(hcdc->TxState == 0)
-    {
-    	uint16_t linbuf_ctr = 0;
-    	while(txbuf.tail != txbuf.head)
-    	{
-    		tx_linbuf[linbuf_ctr++] = txbuf.data[txbuf.tail];
-    		txbuf.tail = (txbuf.tail + 1UL) % USBTXQUEUE_LEN;
+        uint8_t reset_session = 0U;
+        uint32_t tx_primask = __get_PRIMASK();
+        __disable_irq();
 
-    		// Take up to the number of bytes to fill the linbuf
-    		if(linbuf_ctr >= TX_LINBUF_SIZE)
-    			break;
-    	}
+        if (usb_session_reset_pending)
+        {
+                usb_session_reset_pending = 0U;
+                rxbuf.tail = rxbuf.head;
+                txbuf.tail = txbuf.head;
+                rx_stream_discontinuity = 0U;
+                reset_session = 1U;
+        }
 
-    	if(linbuf_ctr > 0)
-    	{
-			// Set transmit buffer and start TX
-			USBD_CDC_SetTxBuffer(&hUsbDeviceFS, tx_linbuf, linbuf_ctr);
-			USBD_CDC_TransmitPacket(&hUsbDeviceFS);
-    	}
-    }
+        USBD_CDC_HandleTypeDef *hcdc =
+            (USBD_CDC_HandleTypeDef *)hUsbDeviceFS.pClassData;
 
-	// Process receive buffer
-    system_irq_disable();
-	if(rxbuf.tail != rxbuf.head)
-	{
-		//  Process one whole buffer
-		for (uint32_t i = 0; i < rxbuf.msglen[rxbuf.tail]; i++)
-		{
-		   if (rxbuf.buf[rxbuf.tail][i] == '\r')
-		   {
-			   //int8_t result =
-			   slcan_parse_str(slcan_str, slcan_str_index);
+        if (!reset_session && hcdc != NULL && hcdc->TxState == 0U)
+        {
+                uint16_t linbuf_ctr = 0U;
+                uint32_t next_tail = txbuf.tail;
 
-			   // Success
-			   //if(result == 0)
-			   //    CDC_Transmit_FS("\n", 1);
-			   // Failure
-			   //else
-			   //    CDC_Transmit_FS("\a", 1);
+                while (next_tail != txbuf.head && linbuf_ctr < TX_LINBUF_SIZE)
+                {
+                        tx_linbuf[linbuf_ctr++] = txbuf.data[next_tail];
+                        next_tail = (next_tail + 1U) % USBTXQUEUE_LEN;
+                }
 
-			   slcan_str_index = 0;
-		   }
-		   else
-		   {
-			   // Check for overflow of buffer
-			   if(slcan_str_index >= SLCAN_MTU)
-			   {
-				   // TODO: Return here and discard this CDC buffer?
-				   slcan_str_index = 0;
-			   }
+                if (linbuf_ctr > 0U &&
+                    USBD_CDC_SetTxBuffer(&hUsbDeviceFS, tx_linbuf, linbuf_ctr) == USBD_OK &&
+                    USBD_CDC_TransmitPacket(&hUsbDeviceFS) == USBD_OK)
+                {
+                        txbuf.tail = next_tail;
+                }
+        }
 
-			   slcan_str[slcan_str_index++] = rxbuf.buf[rxbuf.tail][i];
-		   }
-		}
+        __set_PRIMASK(tx_primask);
 
-		// Move on to next buffer
-		rxbuf.tail = (rxbuf.tail + 1) % NUM_RX_BUFS;
-	}
-    system_irq_enable();
+        if (reset_session)
+        {
+                slcan_str_index = 0U;
+                slcan_discard_command = 0U;
+                (void)can_disable();
+                return;
+        }
 
+        uint8_t rx_packet[RX_BUF_SIZE];
+        uint32_t rx_len = 0U;
+        uint8_t have_packet = 0U;
+        uint8_t discontinuity = 0U;
+
+        uint32_t rx_primask = __get_PRIMASK();
+        __disable_irq();
+
+        if (rx_stream_discontinuity)
+        {
+                discontinuity = 1U;
+                rx_stream_discontinuity = 0U;
+        }
+
+        if (rxbuf.tail != rxbuf.head)
+        {
+                rx_len = rxbuf.msglen[rxbuf.tail];
+                if (rx_len <= RX_BUF_SIZE)
+                {
+                        for (uint32_t i = 0U; i < rx_len; i++)
+                                rx_packet[i] = rxbuf.buf[rxbuf.tail][i];
+                        have_packet = 1U;
+                }
+                else
+                {
+                        discontinuity = 1U;
+                }
+
+                rxbuf.tail = (rxbuf.tail + 1U) % NUM_RX_BUFS;
+        }
+
+        __set_PRIMASK(rx_primask);
+
+        if (discontinuity)
+        {
+                slcan_str_index = 0U;
+                slcan_discard_command = 1U;
+        }
+
+        if (have_packet)
+        {
+                for (uint32_t i = 0U; i < rx_len; i++)
+                {
+                        if (usb_session_reset_pending)
+                                break;
+
+                        if (rx_packet[i] == '\r')
+                        {
+                                if (slcan_discard_command)
+                                        slcan_discard_command = 0U;
+                                else if (slcan_str_index > 0U)
+                                        slcan_parse_str(slcan_str, slcan_str_index);
+
+                                slcan_str_index = 0U;
+                        }
+                        else if (!slcan_discard_command)
+                        {
+                                if (slcan_str_index >= sizeof(slcan_str))
+                                {
+                                        slcan_str_index = 0U;
+                                        slcan_discard_command = 1U;
+                                }
+                                else
+                                {
+                                        slcan_str[slcan_str_index++] = rx_packet[i];
+                                }
+                        }
+                }
+        }
 }
-
 
 // Enqueue data for transmission over USB CDC to host
 void cdc_transmit(uint8_t* buf, uint16_t len)
 {
-	system_irq_disable();
-	if( ((txbuf.head + len) % USBTXQUEUE_LEN) == txbuf.tail)
-	{
-		error_assert(ERR_FULLBUF_USBTX);
-    	return;
+    if (len == 0U)
+        return;
+
+    if (buf == NULL || len > SLCAN_MTU)
+    {
+        error_assert(ERR_FULLBUF_USBTX);
+        return;
     }
-	else
-	{
-		// Copy data
-	    for (uint32_t i=0; i < len; i++)
-	    {
-	    	txbuf.data[txbuf.head] = buf[i];
 
-		    // Increment the head
-			txbuf.head = (txbuf.head + 1UL) % USBTXQUEUE_LEN;
-	    }
+    uint8_t overflow = 0U;
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
 
-	}
-    system_irq_enable();
+    uint32_t used = (txbuf.head + USBTXQUEUE_LEN - txbuf.tail) % USBTXQUEUE_LEN;
+    uint32_t free_space = USBTXQUEUE_LEN - 1U - used;
+
+    if (len > free_space)
+    {
+        overflow = 1U;
+    }
+    else
+    {
+        for (uint32_t i = 0; i < len; i++)
+        {
+            txbuf.data[txbuf.head] = buf[i];
+            txbuf.head = (txbuf.head + 1U) % USBTXQUEUE_LEN;
+        }
+    }
+
+    __set_PRIMASK(primask);
+
+    if (overflow)
+        error_assert(ERR_FULLBUF_USBTX);
 }
 

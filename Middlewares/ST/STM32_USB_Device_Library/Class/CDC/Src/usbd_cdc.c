@@ -470,72 +470,124 @@ __ALIGN_BEGIN uint8_t USBD_CDC_OtherSpeedCfgDesc[USB_CDC_CONFIG_DESC_SIZ] __ALIG
   */
 static uint8_t  USBD_CDC_Init(USBD_HandleTypeDef *pdev, uint8_t cfgidx)
 {
-  uint8_t ret = 0U;
-  USBD_CDC_HandleTypeDef   *hcdc;
+  uint8_t ret = USBD_FAIL;
+  uint8_t in_open = 0U;
+  uint8_t out_open = 0U;
+  uint8_t cmd_open = 0U;
+  uint8_t init_attempted = 0U;
+  uint16_t in_packet_size;
+  uint16_t out_packet_size;
+  USBD_CDC_HandleTypeDef *hcdc;
+  USBD_CDC_ItfTypeDef *itf;
+
+  (void)cfgidx;
+
+  if (pdev == NULL || pdev->pClassData != NULL || pdev->pUserData == NULL)
+  {
+    return USBD_FAIL;
+  }
+
+  itf = (USBD_CDC_ItfTypeDef *)pdev->pUserData;
+  if (itf->Init == NULL || itf->DeInit == NULL ||
+      itf->Control == NULL || itf->Receive == NULL)
+  {
+    return USBD_FAIL;
+  }
+
+  if (pdev->ep_in[CDC_IN_EP & 0xFU].is_used != 0U ||
+      pdev->ep_out[CDC_OUT_EP & 0xFU].is_used != 0U ||
+      pdev->ep_in[CDC_CMD_EP & 0xFU].is_used != 0U)
+  {
+    return USBD_FAIL;
+  }
+
+  pdev->pClassData = USBD_malloc(sizeof(USBD_CDC_HandleTypeDef));
+  if (pdev->pClassData == NULL)
+  {
+    return USBD_FAIL;
+  }
+
+  hcdc = (USBD_CDC_HandleTypeDef *)pdev->pClassData;
+  hcdc->RxBuffer = NULL;
+  hcdc->TxBuffer = NULL;
+  hcdc->RxLength = 0U;
+  hcdc->TxLength = 0U;
+  hcdc->TxState = 0U;
+  hcdc->RxState = 0U;
 
   if (pdev->dev_speed == USBD_SPEED_HIGH)
   {
-    /* Open EP IN */
-    USBD_LL_OpenEP(pdev, CDC_IN_EP, USBD_EP_TYPE_BULK,
-                   CDC_DATA_HS_IN_PACKET_SIZE);
-
-    pdev->ep_in[CDC_IN_EP & 0xFU].is_used = 1U;
-
-    /* Open EP OUT */
-    USBD_LL_OpenEP(pdev, CDC_OUT_EP, USBD_EP_TYPE_BULK,
-                   CDC_DATA_HS_OUT_PACKET_SIZE);
-
-    pdev->ep_out[CDC_OUT_EP & 0xFU].is_used = 1U;
-
+    in_packet_size = CDC_DATA_HS_IN_PACKET_SIZE;
+    out_packet_size = CDC_DATA_HS_OUT_PACKET_SIZE;
   }
   else
   {
-    /* Open EP IN */
-    USBD_LL_OpenEP(pdev, CDC_IN_EP, USBD_EP_TYPE_BULK,
-                   CDC_DATA_FS_IN_PACKET_SIZE);
-
-    pdev->ep_in[CDC_IN_EP & 0xFU].is_used = 1U;
-
-    /* Open EP OUT */
-    USBD_LL_OpenEP(pdev, CDC_OUT_EP, USBD_EP_TYPE_BULK,
-                   CDC_DATA_FS_OUT_PACKET_SIZE);
-
-    pdev->ep_out[CDC_OUT_EP & 0xFU].is_used = 1U;
+    in_packet_size = CDC_DATA_FS_IN_PACKET_SIZE;
+    out_packet_size = CDC_DATA_FS_OUT_PACKET_SIZE;
   }
-  /* Open Command IN EP */
-  USBD_LL_OpenEP(pdev, CDC_CMD_EP, USBD_EP_TYPE_INTR, CDC_CMD_PACKET_SIZE);
+
+  if (USBD_LL_OpenEP(pdev, CDC_IN_EP, USBD_EP_TYPE_BULK,
+                     in_packet_size) != USBD_OK)
+  {
+    goto fail;
+  }
+  in_open = 1U;
+  pdev->ep_in[CDC_IN_EP & 0xFU].is_used = 1U;
+
+  if (USBD_LL_OpenEP(pdev, CDC_OUT_EP, USBD_EP_TYPE_BULK,
+                     out_packet_size) != USBD_OK)
+  {
+    goto fail;
+  }
+  out_open = 1U;
+  pdev->ep_out[CDC_OUT_EP & 0xFU].is_used = 1U;
+
+  if (USBD_LL_OpenEP(pdev, CDC_CMD_EP, USBD_EP_TYPE_INTR,
+                     CDC_CMD_PACKET_SIZE) != USBD_OK)
+  {
+    goto fail;
+  }
+  cmd_open = 1U;
   pdev->ep_in[CDC_CMD_EP & 0xFU].is_used = 1U;
 
-  pdev->pClassData = USBD_malloc(sizeof(USBD_CDC_HandleTypeDef));
-
-  if (pdev->pClassData == NULL)
+  init_attempted = 1U;
+  if (itf->Init() != USBD_OK || hcdc->RxBuffer == NULL)
   {
-    ret = 1U;
+    goto fail;
   }
-  else
+
+  if (USBD_LL_PrepareReceive(pdev, CDC_OUT_EP, hcdc->RxBuffer,
+                             out_packet_size) != USBD_OK)
   {
-    hcdc = (USBD_CDC_HandleTypeDef *) pdev->pClassData;
-
-    /* Init  physical Interface components */
-    ((USBD_CDC_ItfTypeDef *)pdev->pUserData)->Init();
-
-    /* Init Xfer states */
-    hcdc->TxState = 0U;
-    hcdc->RxState = 0U;
-
-    if (pdev->dev_speed == USBD_SPEED_HIGH)
-    {
-      /* Prepare Out endpoint to receive next packet */
-      USBD_LL_PrepareReceive(pdev, CDC_OUT_EP, hcdc->RxBuffer,
-                             CDC_DATA_HS_OUT_PACKET_SIZE);
-    }
-    else
-    {
-      /* Prepare Out endpoint to receive next packet */
-      USBD_LL_PrepareReceive(pdev, CDC_OUT_EP, hcdc->RxBuffer,
-                             CDC_DATA_FS_OUT_PACKET_SIZE);
-    }
+    goto fail;
   }
+
+  return USBD_OK;
+
+fail:
+  if (cmd_open != 0U)
+  {
+    USBD_LL_CloseEP(pdev, CDC_CMD_EP);
+    pdev->ep_in[CDC_CMD_EP & 0xFU].is_used = 0U;
+  }
+  if (out_open != 0U)
+  {
+    USBD_LL_CloseEP(pdev, CDC_OUT_EP);
+    pdev->ep_out[CDC_OUT_EP & 0xFU].is_used = 0U;
+  }
+  if (in_open != 0U)
+  {
+    USBD_LL_CloseEP(pdev, CDC_IN_EP);
+    pdev->ep_in[CDC_IN_EP & 0xFU].is_used = 0U;
+  }
+
+  if (init_attempted != 0U)
+  {
+    itf->DeInit();
+  }
+
+  USBD_free(pdev->pClassData);
+  pdev->pClassData = NULL;
   return ret;
 }
 
@@ -548,24 +600,42 @@ static uint8_t  USBD_CDC_Init(USBD_HandleTypeDef *pdev, uint8_t cfgidx)
   */
 static uint8_t  USBD_CDC_DeInit(USBD_HandleTypeDef *pdev, uint8_t cfgidx)
 {
-  uint8_t ret = 0U;
+  uint8_t ret = USBD_OK;
+  USBD_CDC_ItfTypeDef *itf;
 
-  /* Close EP IN */
-  USBD_LL_CloseEP(pdev, CDC_IN_EP);
-  pdev->ep_in[CDC_IN_EP & 0xFU].is_used = 0U;
+  (void)cfgidx;
 
-  /* Close EP OUT */
-  USBD_LL_CloseEP(pdev, CDC_OUT_EP);
-  pdev->ep_out[CDC_OUT_EP & 0xFU].is_used = 0U;
+  if (pdev == NULL)
+  {
+    return USBD_FAIL;
+  }
 
-  /* Close Command IN EP */
-  USBD_LL_CloseEP(pdev, CDC_CMD_EP);
-  pdev->ep_in[CDC_CMD_EP & 0xFU].is_used = 0U;
+  if (pdev->ep_in[CDC_IN_EP & 0xFU].is_used != 0U)
+  {
+    USBD_LL_CloseEP(pdev, CDC_IN_EP);
+    pdev->ep_in[CDC_IN_EP & 0xFU].is_used = 0U;
+  }
 
-  /* DeInit  physical Interface components */
+  if (pdev->ep_out[CDC_OUT_EP & 0xFU].is_used != 0U)
+  {
+    USBD_LL_CloseEP(pdev, CDC_OUT_EP);
+    pdev->ep_out[CDC_OUT_EP & 0xFU].is_used = 0U;
+  }
+
+  if (pdev->ep_in[CDC_CMD_EP & 0xFU].is_used != 0U)
+  {
+    USBD_LL_CloseEP(pdev, CDC_CMD_EP);
+    pdev->ep_in[CDC_CMD_EP & 0xFU].is_used = 0U;
+  }
+
   if (pdev->pClassData != NULL)
   {
-    ((USBD_CDC_ItfTypeDef *)pdev->pUserData)->DeInit();
+    itf = (USBD_CDC_ItfTypeDef *)pdev->pUserData;
+    if (itf == NULL || itf->DeInit == NULL || itf->DeInit() != USBD_OK)
+    {
+      ret = USBD_FAIL;
+    }
+
     USBD_free(pdev->pClassData);
     pdev->pClassData = NULL;
   }
@@ -686,8 +756,13 @@ static uint8_t  USBD_CDC_DataIn(USBD_HandleTypeDef *pdev, uint8_t epnum)
       /* Update the packet total length */
       pdev->ep_in[epnum].total_length = 0U;
 
-      /* Send ZLP */
-      USBD_LL_Transmit(pdev, epnum, NULL, 0U);
+      /* Send ZLP and release the busy state if submission fails. */
+      USBD_StatusTypeDef status = USBD_LL_Transmit(pdev, epnum, NULL, 0U);
+      if (status != USBD_OK)
+      {
+        hcdc->TxState = 0U;
+        return status;
+      }
     }
     else
     {
@@ -710,23 +785,17 @@ static uint8_t  USBD_CDC_DataIn(USBD_HandleTypeDef *pdev, uint8_t epnum)
   */
 static uint8_t  USBD_CDC_DataOut(USBD_HandleTypeDef *pdev, uint8_t epnum)
 {
-  USBD_CDC_HandleTypeDef   *hcdc = (USBD_CDC_HandleTypeDef *) pdev->pClassData;
-
-  /* Get the received data length */
-  hcdc->RxLength = USBD_LL_GetRxDataSize(pdev, epnum);
-
-  /* USB data will be immediately processed, this allow next USB traffic being
-  NAKed till the end of the application Xfer */
-  if (pdev->pClassData != NULL)
-  {
-    ((USBD_CDC_ItfTypeDef *)pdev->pUserData)->Receive(hcdc->RxBuffer, &hcdc->RxLength);
-
-    return USBD_OK;
-  }
-  else
-  {
+  USBD_CDC_HandleTypeDef *hcdc;
+  USBD_CDC_ItfTypeDef *itf;
+  if (pdev == NULL || pdev->pClassData == NULL || pdev->pUserData == NULL)
     return USBD_FAIL;
-  }
+  hcdc = (USBD_CDC_HandleTypeDef *)pdev->pClassData;
+  itf = (USBD_CDC_ItfTypeDef *)pdev->pUserData;
+  if (itf->Receive == NULL || hcdc->RxBuffer == NULL)
+    return USBD_FAIL;
+  hcdc->RxLength = USBD_LL_GetRxDataSize(pdev, epnum);
+  itf->Receive(hcdc->RxBuffer, &hcdc->RxLength);
+  return USBD_OK;
 }
 
 /**
@@ -812,7 +881,9 @@ uint8_t  USBD_CDC_RegisterInterface(USBD_HandleTypeDef   *pdev,
 {
   uint8_t  ret = USBD_FAIL;
 
-  if (fops != NULL)
+  if (pdev != NULL && fops != NULL &&
+      fops->Init != NULL && fops->DeInit != NULL &&
+      fops->Control != NULL && fops->Receive != NULL)
   {
     pdev->pUserData = fops;
     ret = USBD_OK;
@@ -831,8 +902,14 @@ uint8_t  USBD_CDC_SetTxBuffer(USBD_HandleTypeDef   *pdev,
                               uint8_t  *pbuff,
                               uint16_t length)
 {
-  USBD_CDC_HandleTypeDef   *hcdc = (USBD_CDC_HandleTypeDef *) pdev->pClassData;
+  USBD_CDC_HandleTypeDef *hcdc;
 
+  if (pdev == NULL || pbuff == NULL || pdev->pClassData == NULL)
+  {
+    return USBD_FAIL;
+  }
+
+  hcdc = (USBD_CDC_HandleTypeDef *)pdev->pClassData;
   hcdc->TxBuffer = pbuff;
   hcdc->TxLength = length;
 
@@ -849,8 +926,14 @@ uint8_t  USBD_CDC_SetTxBuffer(USBD_HandleTypeDef   *pdev,
 uint8_t  USBD_CDC_SetRxBuffer(USBD_HandleTypeDef   *pdev,
                               uint8_t  *pbuff)
 {
-  USBD_CDC_HandleTypeDef   *hcdc = (USBD_CDC_HandleTypeDef *) pdev->pClassData;
+  USBD_CDC_HandleTypeDef *hcdc;
 
+  if (pdev == NULL || pbuff == NULL || pdev->pClassData == NULL)
+  {
+    return USBD_FAIL;
+  }
+
+  hcdc = (USBD_CDC_HandleTypeDef *)pdev->pClassData;
   hcdc->RxBuffer = pbuff;
 
   return USBD_OK;
@@ -864,35 +947,36 @@ uint8_t  USBD_CDC_SetRxBuffer(USBD_HandleTypeDef   *pdev,
   */
 uint8_t  USBD_CDC_TransmitPacket(USBD_HandleTypeDef *pdev)
 {
-  USBD_CDC_HandleTypeDef   *hcdc = (USBD_CDC_HandleTypeDef *) pdev->pClassData;
+  USBD_CDC_HandleTypeDef *hcdc;
 
-  if (pdev->pClassData != NULL)
-  {
-    if (hcdc->TxState == 0U)
-    {
-      /* Tx Transfer in progress */
-      hcdc->TxState = 1U;
-
-      /* Update the packet total length */
-      pdev->ep_in[CDC_IN_EP & 0xFU].total_length = hcdc->TxLength;
-
-      /* Transmit next packet */
-      USBD_LL_Transmit(pdev, CDC_IN_EP, hcdc->TxBuffer,
-                       (uint16_t)hcdc->TxLength);
-
-      return USBD_OK;
-    }
-    else
-    {
-      return USBD_BUSY;
-    }
-  }
-  else
+  if (pdev == NULL || pdev->pClassData == NULL)
   {
     return USBD_FAIL;
   }
-}
 
+  hcdc = (USBD_CDC_HandleTypeDef *)pdev->pClassData;
+  if (hcdc->TxBuffer == NULL)
+  {
+    return USBD_FAIL;
+  }
+
+  if (hcdc->TxState != 0U)
+  {
+    return USBD_BUSY;
+  }
+
+  hcdc->TxState = 1U;
+  pdev->ep_in[CDC_IN_EP & 0xFU].total_length = hcdc->TxLength;
+  USBD_StatusTypeDef status = USBD_LL_Transmit(
+      pdev, CDC_IN_EP, hcdc->TxBuffer, (uint16_t)hcdc->TxLength);
+  if (status != USBD_OK)
+  {
+    hcdc->TxState = 0U;
+    return status;
+  }
+
+  return USBD_OK;
+}
 
 /**
   * @brief  USBD_CDC_ReceivePacket
@@ -902,33 +986,37 @@ uint8_t  USBD_CDC_TransmitPacket(USBD_HandleTypeDef *pdev)
   */
 uint8_t  USBD_CDC_ReceivePacket(USBD_HandleTypeDef *pdev)
 {
-  USBD_CDC_HandleTypeDef   *hcdc = (USBD_CDC_HandleTypeDef *) pdev->pClassData;
+  USBD_CDC_HandleTypeDef *hcdc;
+  USBD_StatusTypeDef status;
 
-  /* Suspend or Resume USB Out process */
-  if (pdev->pClassData != NULL)
-  {
-    if (pdev->dev_speed == USBD_SPEED_HIGH)
-    {
-      /* Prepare Out endpoint to receive next packet */
-      USBD_LL_PrepareReceive(pdev,
-                             CDC_OUT_EP,
-                             hcdc->RxBuffer,
-                             CDC_DATA_HS_OUT_PACKET_SIZE);
-    }
-    else
-    {
-      /* Prepare Out endpoint to receive next packet */
-      USBD_LL_PrepareReceive(pdev,
-                             CDC_OUT_EP,
-                             hcdc->RxBuffer,
-                             CDC_DATA_FS_OUT_PACKET_SIZE);
-    }
-    return USBD_OK;
-  }
-  else
+  if (pdev == NULL)
   {
     return USBD_FAIL;
   }
+
+  hcdc = (USBD_CDC_HandleTypeDef *)pdev->pClassData;
+  if (hcdc == NULL || hcdc->RxBuffer == NULL)
+  {
+    return USBD_FAIL;
+  }
+
+  /* Prepare the OUT endpoint and preserve its actual status. */
+  if (pdev->dev_speed == USBD_SPEED_HIGH)
+  {
+    status = USBD_LL_PrepareReceive(pdev,
+                                   CDC_OUT_EP,
+                                   hcdc->RxBuffer,
+                                   CDC_DATA_HS_OUT_PACKET_SIZE);
+  }
+  else
+  {
+    status = USBD_LL_PrepareReceive(pdev,
+                                   CDC_OUT_EP,
+                                   hcdc->RxBuffer,
+                                   CDC_DATA_FS_OUT_PACKET_SIZE);
+  }
+
+  return status;
 }
 /**
   * @}

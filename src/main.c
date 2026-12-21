@@ -32,7 +32,6 @@ int main(void)
     while(1)
     {
         led_process();
-        can_process();
         cdc_process();
         
         
