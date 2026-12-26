@@ -7,6 +7,18 @@
 #define SLCAN_STD_ID_LEN 3
 #define SLCAN_EXT_ID_LEN 8
 
+// Return codes for slcan_parse_str()
+#define SLCAN_OK       0   // success: caller replies "\r"
+#define SLCAN_ERROR   -1   // failure/refused: caller replies "\a"
+#define SLCAN_REPLIED  1   // command already sent its own reply (V, E, ?)
+
+// Firmware variant suffix reported by 'V'
+#ifdef READONLY
+#define SLCAN_FW_VARIANT "-silentfix-RO"
+#else
+#define SLCAN_FW_VARIANT "-silentfix"
+#endif
+
 
 // Prototypes
 int32_t slcan_parse_frame(uint8_t *buf, FDCAN_RxHeaderTypeDef *frame_header, uint8_t* frame_data);

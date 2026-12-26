@@ -4,6 +4,7 @@
 
 #include "stm32g4xx_hal.h"
 #include <string.h>
+#include "printf.h"
 #include "can.h"
 #include "error.h"
 #include "slcan.h"
@@ -11,12 +12,13 @@
 
 
 // Private variables
-char* fw_id = GIT_VERSION " " GIT_REMOTE "\r";
+char* fw_id = GIT_VERSION SLCAN_FW_VARIANT " " GIT_REMOTE "\r";
 
 
 // Private methods
 static uint32_t __std_dlc_code_to_hal_dlc_code(uint8_t dlc_code);
 static uint8_t __hal_dlc_code_to_std_dlc_code(uint32_t hal_dlc_code);
+static void __report_status(void);
 
 // FIXME: Pressing enter repeats the previous TX
 
@@ -132,6 +134,11 @@ int32_t slcan_parse_str(uint8_t *buf, uint8_t len)
 	};
     uint8_t frame_data[64] = {0};
 
+    // Empty line: do nothing. Previously this re-ran whatever command was
+    // left in the buffer (e.g. repeated the last transmit).
+    if (len == 0)
+    	return SLCAN_REPLIED;
+
 
     // Convert from ASCII (2nd character to end)
     for (uint8_t i = 1; i < len; i++)
@@ -153,75 +160,73 @@ int32_t slcan_parse_str(uint8_t *buf, uint8_t len)
     {
     	// Open channel
 		case 'O':
-			can_enable();
-			return 0;
+			return (can_enable() == HAL_OK) ? SLCAN_OK : SLCAN_ERROR;
 
 		// Close channel
 		case 'C':
-	        can_disable();
-	        return 0;
+	        return (can_disable() == HAL_OK) ? SLCAN_OK : SLCAN_ERROR;
 
 	    // Set nominal bitrate
 		case 'S':
 
 	    	// Check for valid bitrate
-	    	if(buf[1] >= CAN_BITRATE_INVALID)
+	    	if(len < 2 || buf[1] >= CAN_BITRATE_INVALID)
 	    	{
-	    		return -1;
+	    		return SLCAN_ERROR;
 	    	}
 
-			can_set_bitrate(buf[1]);
-	        return 0;
+			return (can_set_bitrate(buf[1]) == HAL_OK) ? SLCAN_OK : SLCAN_ERROR;
 
 	    // Set data bitrate
 		case 'Y':
 
 	    	// Check for valid bitrate
-	    	if(buf[1] == 2)
+	    	if(len >= 2 && buf[1] == 2)
 	    	{
                 // Set data bitrate to 2M preset
-                can_set_data_bitrate(CAN_DATA_BITRATE_2M);
+                return (can_set_data_bitrate(CAN_DATA_BITRATE_2M) == HAL_OK) ? SLCAN_OK : SLCAN_ERROR;
 	    	}
-            else if(buf[1] == 5)
+            else if(len >= 2 && buf[1] == 5)
             {
                 // Set data bitrate to 5M preset
-                can_set_data_bitrate(CAN_DATA_BITRATE_5M);
+                return (can_set_data_bitrate(CAN_DATA_BITRATE_5M) == HAL_OK) ? SLCAN_OK : SLCAN_ERROR;
             }
             else
             {
                 // Invalid bitrate
-                return -1;
+                return SLCAN_ERROR;
             }
-
-	        return 0;
 
 
 	    // FIXME: Nonstandard!
 		case 'M':
-	        // Set mode command
-	        if (buf[1] == 1)
+	        // Set mode command: M0 normal, M1 silent (bus monitoring).
+	        // M0 is refused in READONLY builds (see can_set_silent()).
+	        if (len >= 2 && buf[1] == 1)
 	        {
-	            // Mode 1: silent
-	            can_set_silent(1);
-	        } else {
-	            // Default to normal mode
-	            can_set_silent(0);
+	            return (can_set_silent(1) == HAL_OK) ? SLCAN_OK : SLCAN_ERROR;
 	        }
-	        return 0;
+	        else if (len >= 2 && buf[1] == 0)
+	        {
+	            return (can_set_silent(0) == HAL_OK) ? SLCAN_OK : SLCAN_ERROR;
+	        }
+	        return SLCAN_ERROR;
 
 
 	    // FIXME: Nonstandard!
 		case 'A':
 	        // Set autoretry command
-	        if (buf[1] == 1)
+	        if (len >= 2 && buf[1] == 1)
 	        {
 	            // Mode 1: autoretry enabled (default)
-	            can_set_autoretransmit(ENABLE);
-	        } else {
-	            // Mode 0: autoretry disabled
-	            can_set_autoretransmit(DISABLE);
+	            return (can_set_autoretransmit(ENABLE) == HAL_OK) ? SLCAN_OK : SLCAN_ERROR;
 	        }
-	        return 0;
+	        else if (len >= 2 && buf[1] == 0)
+	        {
+	            // Mode 0: autoretry disabled
+	            return (can_set_autoretransmit(DISABLE) == HAL_OK) ? SLCAN_OK : SLCAN_ERROR;
+	        }
+	        return SLCAN_ERROR;
 
 
 	    // FIXME: Nonstandard!
@@ -229,7 +234,7 @@ int32_t slcan_parse_str(uint8_t *buf, uint8_t len)
 		{
 	        // Report firmware version and remote
 			cdc_transmit((uint8_t*)fw_id, strlen(fw_id));
-	        return 0;
+	        return SLCAN_REPLIED;
 		}
 
 	    // FIXME: Nonstandard!
@@ -239,9 +244,23 @@ int32_t slcan_parse_str(uint8_t *buf, uint8_t len)
 			char errstr[64] = {0};
 			snprintf_(errstr, 64, "CANable Error Register: %X", (unsigned int)error_reg());
 			cdc_transmit((uint8_t*)errstr, strlen(errstr));
-	        return 0;
+	        return SLCAN_REPLIED;
 		}
-        
+
+	    // FIXME: Nonstandard!
+		case '?':
+			// Report actual configuration and peripheral mode
+			__report_status();
+			return SLCAN_REPLIED;
+
+#ifdef READONLY
+		// Read-only build: refuse every transmit command before parsing
+		case 't': case 'T':
+		case 'r': case 'R':
+		case 'd': case 'D':
+		case 'b': case 'B':
+			return SLCAN_ERROR;
+#else
 
 		// Transmit data frame command
 		case 'T':
@@ -285,6 +304,7 @@ int32_t slcan_parse_str(uint8_t *buf, uint8_t len)
 			break;
 			// Transmit CANFD frame
 			break;
+#endif
 
 		case 'X':
 			// TODO: Firmware update
@@ -293,7 +313,7 @@ int32_t slcan_parse_str(uint8_t *buf, uint8_t len)
 
 		// Invalid command
 		default:
-			return -1;
+			return SLCAN_ERROR;
     }
 
     // Start parsing at second byte (skip command byte)
@@ -319,14 +339,18 @@ int32_t slcan_parse_str(uint8_t *buf, uint8_t len)
     // Attempt to parse DLC and check sanity
     uint8_t dlc_code_raw = buf[parse_loc++];
 
+    // Command must at least contain the ID and DLC
+    if(len < parse_loc)
+    	return SLCAN_ERROR;
+
     // If dlc is too long for an FD frame
     if(frame_header.FDFormat == FDCAN_FD_CAN && dlc_code_raw > 0xF)
     {
-    	return -1;
+    	return SLCAN_ERROR;
     }
     if(frame_header.FDFormat == FDCAN_CLASSIC_CAN && dlc_code_raw > 0x8)
     {
-        return -1;
+        return SLCAN_ERROR;
     }
 
     // Set TX frame DLC according to HAL
@@ -336,22 +360,67 @@ int32_t slcan_parse_str(uint8_t *buf, uint8_t len)
     int8_t bytes_in_msg = hal_dlc_code_to_bytes(frame_header.DataLength);
 
     if(bytes_in_msg < 0)
-    	return -1;
+    	return SLCAN_ERROR;
     if(bytes_in_msg > 64)
-    	return -1;
+    	return SLCAN_ERROR;
+
+    // Don't walk off the end of the string. Remote frames carry no data.
+    if(frame_header.TxFrameType == FDCAN_REMOTE_FRAME)
+    	bytes_in_msg = 0;
+    if(len < parse_loc + 2 * bytes_in_msg)
+    	return SLCAN_ERROR;
 
     // Parse data
-    // TODO: Guard against walking off the end of the string!
     for (uint8_t i = 0; i < bytes_in_msg; i++)
     {
         frame_data[i] = (buf[parse_loc] << 4) + buf[parse_loc+1];
         parse_loc += 2;
     }
 
-    // Transmit the message
-    can_tx(&frame_header, frame_data);
+    // Transmit the message (refused when closed, silent, or queue full)
+    if (can_tx(&frame_header, frame_data) != HAL_OK)
+    	return SLCAN_ERROR;
 
-    return 0;
+    return SLCAN_OK;
+}
+
+
+// Report status for the '?' command, e.g.
+// ?MODE=SILENT BUS=OPEN BITRATE=S4 DBITRATE=Y2 AUTORETRY=1 RO=1 HW=MON CCCR=000000A0\r
+// MODE/BITRATE/... come from firmware state; HW and CCCR are read from the
+// FDCAN peripheral (HW=INIT means the controller is held in init: off bus).
+static void __report_status(void)
+{
+	uint32_t cccr = FDCAN1->CCCR;
+	const char *hw;
+
+	if (cccr & FDCAN_CCCR_INIT)
+		hw = "INIT";
+	else if ((cccr & FDCAN_CCCR_TEST) && (FDCAN1->TEST & FDCAN_TEST_LBCK))
+		hw = (cccr & FDCAN_CCCR_MON) ? "INTLOOP" : "EXTLOOP";
+	else if (cccr & FDCAN_CCCR_MON)
+		hw = "MON";
+	else if (cccr & FDCAN_CCCR_ASM)
+		hw = "RESTRICTED";
+	else
+		hw = "NORMAL";
+
+#ifdef READONLY
+	const int ro = 1;
+#else
+	const int ro = 0;
+#endif
+
+	char status[128] = {0};
+	snprintf_(status, sizeof(status),
+		"?MODE=%s BUS=%s BITRATE=S%u DBITRATE=Y%u AUTORETRY=%u RO=%d HW=%s CCCR=%08X\r",
+		can_get_silent() ? "SILENT" : "NORMAL",
+		(can_get_bus_state() == ON_BUS) ? "OPEN" : "CLOSED",
+		(unsigned int)can_get_bitrate(),
+		(unsigned int)can_get_data_bitrate(),
+		(unsigned int)can_get_autoretransmit(),
+		ro, hw, (unsigned int)cccr);
+	cdc_transmit((uint8_t*)status, strlen(status));
 }
 
 

@@ -212,15 +212,14 @@ void cdc_process(void)
 		{
 		   if (rxbuf.buf[rxbuf.tail][i] == '\r')
 		   {
-			   //int8_t result =
-			   slcan_parse_str(slcan_str, slcan_str_index);
+			   int32_t result = slcan_parse_str(slcan_str, slcan_str_index);
 
-			   // Success
-			   //if(result == 0)
-			   //    CDC_Transmit_FS("\n", 1);
-			   // Failure
-			   //else
-			   //    CDC_Transmit_FS("\a", 1);
+			   // LAWICEL-style confirmation: CR on success, BEL on failure.
+			   // Commands that send their own reply (V, E, ?) return SLCAN_REPLIED.
+			   if(result == SLCAN_OK)
+			       cdc_transmit((uint8_t*)"\r", 1);
+			   else if(result == SLCAN_ERROR)
+			       cdc_transmit((uint8_t*)"\a", 1);
 
 			   slcan_str_index = 0;
 		   }

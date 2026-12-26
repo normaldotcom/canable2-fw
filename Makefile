@@ -18,11 +18,19 @@ GIT_VERSION := $(shell git describe --abbrev=7 --dirty --always --tags)
 # Get git remote URL. Use sed to strip off PAT (important!) and https:// 
 GIT_REMOTE := $(shell git config --get remote.origin.url | sed 's/^.*github/github/')
 
-# TARGET: name of the user application
-TARGET = canable2-$(GIT_VERSION)
+# READONLY=1: build a receive-only variant (silent mode forced, M0 and all
+# transmit commands refused). Uses a separate build dir and target name.
+READONLY ?= 0
 
+# TARGET: name of the user application
 # BUILD_DIR: directory to place output files in
+ifeq ($(READONLY), 1)
+TARGET = canable2-$(GIT_VERSION)-silentfix-RO
+BUILD_DIR = build-ro
+else
+TARGET = canable2-$(GIT_VERSION)-silentfix
 BUILD_DIR = build
+endif
 
 # LD_SCRIPT: location of the linker script
 LD_SCRIPT = STM32G431CBTx_FLASH.ld
@@ -42,6 +50,10 @@ USER_CFLAGS = -Wall -g -ffunction-sections -fdata-sections -Os
 
 ifneq ($(EXTERNAL_OSCILLATOR), 1)
 USER_CFLAGS += -DINTERNAL_OSCILLATOR
+endif
+
+ifeq ($(READONLY), 1)
+USER_CFLAGS += -DREADONLY
 endif
 
 # USER_LDFLAGS:  user LD flags
