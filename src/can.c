@@ -20,6 +20,18 @@ enum can_bus_state bus_state;
 static uint8_t can_autoretransmit = ENABLE;
 static can_txbuf_t txqueue = {0};
 
+// Requested operating mode, applied by can_enable(). Set by can_set_silent().
+// READONLY builds default to (and are locked in) bus monitoring mode.
+#ifdef READONLY
+static uint32_t can_mode = FDCAN_MODE_BUS_MONITORING;
+#else
+static uint32_t can_mode = FDCAN_MODE_NORMAL;
+#endif
+
+// Last requested bitrates, for status reporting
+static enum can_bitrate can_bitrate_cur = CAN_BITRATE_125K;
+static enum can_data_bitrate can_data_bitrate_cur = CAN_DATA_BITRATE_2M;
+
 
 // Initialize CAN peripheral settings, but don't actually start the peripheral
 void can_init(void)
@@ -78,10 +90,14 @@ void can_init(void)
 }
 
 
-// Start the CAN peripheral
-void can_enable(void)
+// Start the CAN peripheral. Returns HAL_ERROR if already open or init fails.
+HAL_StatusTypeDef can_enable(void)
 {
-    if (bus_state == OFF_BUS)
+    if (bus_state != OFF_BUS)
+    {
+        return HAL_ERROR;
+    }
+
     {
         can_handle.Init.ClockDivider = FDCAN_CLOCK_DIV1; // 144Mhz
 //        can_handle.Init.FrameFormat = FDCAN_FRAME_CLASSIC;
@@ -89,7 +105,7 @@ void can_enable(void)
 
 
     	//can_handle.Init.Prescaler = prescaler;
-    	can_handle.Init.Mode = FDCAN_MODE_NORMAL;
+    	can_handle.Init.Mode = can_mode; // set by can_set_silent()
     	can_handle.Init.AutoRetransmission = can_autoretransmit;
         can_handle.Init.TransmitPause = DISABLE; // emz
         can_handle.Init.ProtocolException = DISABLE; // emz
@@ -120,38 +136,58 @@ void can_enable(void)
         can_handle.Init.TxFifoQueueMode = FDCAN_TX_FIFO_OPERATION;
 
         
-        HAL_FDCAN_Init(&can_handle);
+        if (HAL_FDCAN_Init(&can_handle) != HAL_OK)
+        {
+            return HAL_ERROR;
+        }
+
+        // Safety check: if silent mode was requested, refuse to go on bus
+        // unless the peripheral actually reports bus monitoring mode.
+        if (can_mode == FDCAN_MODE_BUS_MONITORING &&
+            (FDCAN1->CCCR & FDCAN_CCCR_MON) == 0)
+        {
+            return HAL_ERROR;
+        }
 
         //HAL_CAN_ConfigFilter(&can_handle, &filter);
 
-        HAL_FDCAN_Start(&can_handle);
+        if (HAL_FDCAN_Start(&can_handle) != HAL_OK)
+        {
+            return HAL_ERROR;
+        }
         bus_state = ON_BUS;
 
         led_blue_on();
     }
+    return HAL_OK;
 }
 
 
-// Disable the CAN peripheral and go off-bus
-void can_disable(void)
+// Disable the CAN peripheral and go off-bus. Closing an already-closed
+// channel succeeds (so hosts can always send C first).
+HAL_StatusTypeDef can_disable(void)
 {
     if (bus_state == ON_BUS)
     {
-        HAL_FDCAN_Stop(&can_handle);
+        if (HAL_FDCAN_Stop(&can_handle) != HAL_OK)
+        {
+            return HAL_ERROR;
+        }
 
         bus_state = OFF_BUS;
 
         led_green_on();
     }
+    return HAL_OK;
 }
 
 
-void can_set_data_bitrate(enum can_data_bitrate bitrate)
+HAL_StatusTypeDef can_set_data_bitrate(enum can_data_bitrate bitrate)
 {
     if (bus_state == ON_BUS)
     {
         // cannot set bitrate while on bus
-        return;
+        return HAL_ERROR;
     }
 
     switch (bitrate)
@@ -165,18 +201,19 @@ void can_set_data_bitrate(enum can_data_bitrate bitrate)
         	data_prescaler = 2;
             break;
     }
+    can_data_bitrate_cur = bitrate;
 
     led_green_on();
-    
+    return HAL_OK;
 }
 
 // Set the bitrate of the CAN peripheral
-void can_set_bitrate(enum can_bitrate bitrate)
+HAL_StatusTypeDef can_set_bitrate(enum can_bitrate bitrate)
 {
     if (bus_state == ON_BUS)
     {
         // cannot set bitrate while on bus
-        return;
+        return HAL_ERROR;
     }
 
     switch (bitrate)
@@ -213,37 +250,46 @@ void can_set_bitrate(enum can_bitrate bitrate)
             prescaler = 10;
             break;
     }
+    can_bitrate_cur = bitrate;
 
     led_green_on();
+    return HAL_OK;
 }
 
 
 // Set CAN peripheral to silent mode
-void can_set_silent(uint8_t silent)
+// The mode is stored and applied by can_enable().
+HAL_StatusTypeDef can_set_silent(uint8_t silent)
 {
     if (bus_state == ON_BUS)
     {
         // cannot set silent mode while on bus
-        return;
+        return HAL_ERROR;
     }
     if (silent)
     {
-    	can_handle.Init.Mode = FDCAN_MODE_BUS_MONITORING; // !!!?!?!
+    	can_mode = FDCAN_MODE_BUS_MONITORING;
     } else {
-    	can_handle.Init.Mode = FDCAN_MODE_NORMAL;
+#ifdef READONLY
+        // Read-only build: normal (transmitting/ACKing) mode is not allowed
+        return HAL_ERROR;
+#else
+    	can_mode = FDCAN_MODE_NORMAL;
+#endif
     }
 
     led_green_on();
+    return HAL_OK;
 }
 
 
-// Set CAN peripheral to silent mode
-void can_set_autoretransmit(uint8_t autoretransmit)
+// Set CAN peripheral automatic retransmission
+HAL_StatusTypeDef can_set_autoretransmit(uint8_t autoretransmit)
 {
     if (bus_state == ON_BUS)
     {
         // Cannot set autoretransmission while on bus
-        return;
+        return HAL_ERROR;
     }
     if (autoretransmit)
     {
@@ -253,6 +299,7 @@ void can_set_autoretransmit(uint8_t autoretransmit)
     }
 
     led_green_on();
+    return HAL_OK;
 }
 
 
@@ -260,6 +307,14 @@ void can_set_autoretransmit(uint8_t autoretransmit)
 // Send a message on the CAN bus. Called from USB ISR.
 uint32_t can_tx(FDCAN_TxHeaderTypeDef *tx_msg_header, uint8_t* tx_msg_data)
 {
+#ifdef READONLY
+	// Read-only build: never queue anything for transmission
+	return HAL_ERROR;
+#else
+	// Refuse to transmit when the channel is closed or in silent mode
+	if (bus_state != ON_BUS || can_mode != FDCAN_MODE_NORMAL)
+		return HAL_ERROR;
+
 	// If when we increment the head we're going to hit the tail
 	// (if we're filling the last spot in the queue)
 	if( ((txqueue.head + 1) % TXQUEUE_LEN) == txqueue.tail)
@@ -288,6 +343,7 @@ uint32_t can_tx(FDCAN_TxHeaderTypeDef *tx_msg_header, uint8_t* tx_msg_data)
 	txqueue.head = (txqueue.head + 1) % TXQUEUE_LEN;
 
 	return HAL_OK;
+#endif
 }
 
 
@@ -334,6 +390,33 @@ uint8_t is_can_msg_pending(uint8_t fifo)
     }
 
     return(HAL_FDCAN_GetRxFifoFillLevel(&can_handle, FDCAN_RX_FIFO0) > 0);
+}
+
+
+// Status getters (used by the '?' command)
+uint8_t can_get_silent(void)
+{
+	return can_mode == FDCAN_MODE_BUS_MONITORING;
+}
+
+uint8_t can_get_autoretransmit(void)
+{
+	return can_autoretransmit == ENABLE;
+}
+
+enum can_bitrate can_get_bitrate(void)
+{
+	return can_bitrate_cur;
+}
+
+enum can_data_bitrate can_get_data_bitrate(void)
+{
+	return can_data_bitrate_cur;
+}
+
+enum can_bus_state can_get_bus_state(void)
+{
+	return bus_state;
 }
 
 

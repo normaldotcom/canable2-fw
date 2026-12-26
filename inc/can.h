@@ -53,12 +53,17 @@ typedef struct cantxbuf_
 
 // Prototypes
 void can_init(void);
-void can_enable(void);
-void can_disable(void);
-void can_set_bitrate(enum can_bitrate bitrate);
-void can_set_data_bitrate(enum can_data_bitrate bitrate);
-void can_set_silent(uint8_t silent);
-void can_set_autoretransmit(uint8_t autoretransmit);
+HAL_StatusTypeDef can_enable(void);
+HAL_StatusTypeDef can_disable(void);
+HAL_StatusTypeDef can_set_bitrate(enum can_bitrate bitrate);
+HAL_StatusTypeDef can_set_data_bitrate(enum can_data_bitrate bitrate);
+HAL_StatusTypeDef can_set_silent(uint8_t silent);
+HAL_StatusTypeDef can_set_autoretransmit(uint8_t autoretransmit);
+uint8_t can_get_silent(void);
+uint8_t can_get_autoretransmit(void);
+enum can_bitrate can_get_bitrate(void);
+enum can_data_bitrate can_get_data_bitrate(void);
+enum can_bus_state can_get_bus_state(void);
 uint32_t can_tx(FDCAN_TxHeaderTypeDef *tx_msg_header, uint8_t *tx_msg_data);
 uint32_t can_rx(FDCAN_RxHeaderTypeDef *rx_msg_header, uint8_t *rx_msg_data);
 void can_process(void);
