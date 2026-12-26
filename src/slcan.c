@@ -386,7 +386,7 @@ int32_t slcan_parse_str(uint8_t *buf, uint8_t len)
 
 
 // Report status for the '?' command, e.g.
-// ?MODE=SILENT BUS=OPEN BITRATE=S4 DBITRATE=Y2 AUTORETRY=1 RO=1 HW=MON CCCR=000000A0\r
+// ?MODE=SILENT BUS=OPEN BITRATE=S4 DBITRATE=Y2 AUTORETRY=1 RO=1 HW=MON CCCR=00001320\r
 // MODE/BITRATE/... come from firmware state; HW and CCCR are read from the
 // FDCAN peripheral (HW=INIT means the controller is held in init: off bus).
 static void __report_status(void)
